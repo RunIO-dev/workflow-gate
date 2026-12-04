@@ -1,10 +1,12 @@
 # Workflow Gate
 
+[![Symfony AI & MCP Hackathon 2026: Special Ecosystem Prize by Fabien Potencier](https://img.shields.io/badge/Symfony_AI_%26_MCP_Hackathon_2026-Special_Ecosystem_Prize_by_Fabien_Potencier-000000?logo=symfony&logoColor=white)](https://symfony.com/hackathon/projects/workflow-gate)
+
 **The Symfony Workflow of a business object decides which tools an AI agent has.**
 
 An order that is not paid cannot be shipped. Most agents learn that from a sentence in a prompt. Here the agent has no `ship_order` tool until the order is paid, and when it is paid the tool appears, in a Symfony AI agent and in any MCP client. The workflow you already have is the single place where the rule lives.
 
-Built for the Symfony AI & MCP Hackathon 2026 with Symfony AI 1.0 (beta), the PHP MCP SDK and the Symfony Workflow component.
+Built for the Symfony AI & MCP Hackathon 2026 with Symfony AI 1.0 (beta), the PHP MCP SDK and the Symfony Workflow component. It won the [Special Ecosystem Prize, picked by Fabien Potencier](https://www.youtube.com/watch?v=3eh8IhX-XzA&t=933s).
 
 ![The demo page: workflow diagram, the agent's current tools and the chat](docs/demo.png)
 
