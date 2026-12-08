@@ -12,6 +12,7 @@ use Symfony\AI\Agent\InputProcessor\SystemPromptInputProcessor;
 use Symfony\AI\Agent\Toolbox\FaultTolerantToolbox;
 use Symfony\AI\Platform\PlatformInterface;
 use Symfony\Component\DependencyInjection\Attribute\Autowire;
+use WorkflowGate\Agent\Anthropic\ToolChangesModelClient;
 use WorkflowGate\Agent\LiveToolsPlatform;
 use WorkflowGate\Agent\WorkflowToolbox;
 use WorkflowGate\TransitionGate;
@@ -36,6 +37,9 @@ final readonly class OrderDesk
         private OrderRepository $orders,
         #[Autowire(env: 'AGENT_MODEL')]
         private string $model,
+        // Only true with a platform built by WorkflowGate\Agent\Anthropic\PlatformFactory,
+        // whose model client turns the tool timeline into messages.
+        private bool $toolChangesInMessages = false,
     ) {
     }
 
@@ -59,8 +63,13 @@ final readonly class OrderDesk
         if (Mode::PromptRules === $mode) {
             $prompt .= "\n".PromptRulesToolbox::RULES;
         }
+        // Models with preserved thinking reject earlier thinking once the tools array
+        // changed, so there every tool is declared and changes are sent as messages.
+        $declaredTools = $this->toolChangesInMessages && Mode::Gated === $mode && ToolChangesModelClient::supportsModel($this->model)
+            ? new WorkflowToolbox($this->gate, $this->openOrder, gated: false)
+            : null;
         $agent = new Agent(
-            new LiveToolsPlatform($this->platform, $toolbox),
+            new LiveToolsPlatform($this->platform, $toolbox, $declaredTools),
             $this->model,
             [new SystemPromptInputProcessor($prompt)],
             toolbox: $toolbox,

@@ -24,7 +24,25 @@ services:
 
     WorkflowGate\:
         resource: '../lib/'
-        exclude: ['../lib/TransitionTool.php', '../lib/TransitionBlocked.php']
+        exclude: ['../lib/TransitionTool.php', '../lib/TransitionBlocked.php', '../lib/Agent/ToolTimeline.php', '../lib/Agent/Anthropic/']
+
+    # The in-app agent uses the Anthropic platform with tool changes sent as messages, see
+    # ToolChangesModelClient. For another provider, give OrderDesk that provider's platform
+    # (ai.platform.<name>) and set $toolChangesInMessages to false.
+    workflow_gate.platform.anthropic:
+        class: Symfony\AI\Platform\Platform
+        factory: ['WorkflowGate\Agent\Anthropic\PlatformFactory', 'create']
+        arguments:
+            - '%env(ANTHROPIC_API_KEY)%'
+            - '@http_client'
+            - '@ai.platform.model_catalog.anthropic'
+            - '@ai.platform.contract.anthropic'
+            - '@event_dispatcher'
+
+    App\Agent\OrderDesk:
+        arguments:
+            $platform: '@workflow_gate.platform.anthropic'
+            $toolChangesInMessages: true
 
     WorkflowGate\TransitionGate:
         arguments: ['@workflow.registry']

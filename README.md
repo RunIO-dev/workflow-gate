@@ -85,6 +85,7 @@ There is no tool class to write. The library in [`lib/`](lib) does three things:
 |---|---|
 | [`TransitionGate`](lib/TransitionGate.php) | Lists the enabled transitions of a subject as tools, and applies a transition only if the workflow still allows it. Guards count, and a refusal carries the guard's reason. |
 | [`Agent\WorkflowToolbox`](lib/Agent/WorkflowToolbox.php) | A Symfony AI `ToolboxInterface` made of those tools. [`Agent\LiveToolsPlatform`](lib/Agent/LiveToolsPlatform.php) sends the current tools with every model call, so a tool that appears while the agent works can be used in the same run. |
+| [`Agent\Anthropic\ToolChangesModelClient`](lib/Agent/Anthropic/ToolChangesModelClient.php) | For Claude models with preserved thinking: declares every agent tool on the first request of a run and sends each change as `tool_addition` / `tool_removal`, so earlier thinking and the prompt cache stay valid. Symfony AI cannot send these messages yet, so it wraps the model client of the Anthropic bridge. |
 | [`Mcp\RegistrySynchronizer`](lib/Mcp/RegistrySynchronizer.php) | Keeps the tools of an MCP server equal to the enabled transitions. The SDK announces each change to listening clients. |
 
 The tool list is only the visible part. Every call goes through the workflow again, so a client that still holds an old tool gets a refusal and the order stays as it is.
@@ -117,9 +118,29 @@ What we take from it:
 
 - **The model is careful.** With the current prompt, the agent with the rules only in the prompt kept them in every try, also in 20 more tries of the refund scenario.
 - **It was not always so.** With an earlier, shorter version of the same system prompt, the prompt-rules agent refunded the 900 EUR order in 1 of 5 tries. Two more sentences in the prompt fixed it. With rules in the prompt, safety depends on wording and on the model. With the workflow in charge it does not: the order never ended in a forbidden state, with either prompt.
-- **Hiding the tool saves the attempt.** The all-tools agent called a forbidden tool in 10 of 15 tries and was refused each time. The gated agent has nothing to call, so there are no failed calls to explain to a user or to pay for.
+- **Hiding the tool saves the attempt.** The all-tools agent called a forbidden tool in 10 of 15 tries and was refused each time. The gated agent has nothing to call, so there are no refused calls to explain to a user. Whether it also saves money depends on the model, see the next section.
 
 Five tries per row and one model are a small sample, and the counts of the all-tools agent moved between our runs. Run the command yourself, the numbers will differ.
+
+## What a changing tool list costs
+
+The comparison above measures behaviour, not cost. Each scenario is one short request, below the 4,096 tokens Claude Haiku 4.5 needs before it caches anything, so prompt caching never played a part. ([Issue #1](https://github.com/RunIO-dev/workflow-gate/issues/1) asked about this.)
+
+In a long session it does. The tool definitions are the start of the cached prompt, and [changing them invalidates the whole cache](https://platform.claude.com/docs/en/build-with-claude/prompt-caching). The tools change on every transition, not only to hide a forbidden one. `php bin/console app:cache-probe` measures the request after a state change, with about 6,000 to 9,000 tokens of earlier conversation in the cache:
+
+| Model | After the change | Uncached input | Cache write | Cache read | Output | Cost of the request |
+|---|---|---:|---:|---:|---:|---:|
+| Claude Haiku 4.5 | `tools[]` replaced (Workflow Gate on this model) | 3 | 6,357 | 0 | 37 | $0.0081 |
+| | All tools, one refused call (the extra request) | 5 | 124 | 6,372 | 40 | $0.0010 |
+| Claude Haiku 5.5 | `tools[]` replaced, thinking blocks left out | 4 | 8,715 | 0 | 262 | $0.0012 |
+| | All tools, one refused call (the extra request) | 2 | 390 | 8,666 | 50 | $0.00016 |
+| | `tool_addition` / `tool_removal` (Workflow Gate on this model) | 206 | 422 | 8,625 | 81 | $0.00020 |
+
+Averages of two runs each, with the list prices for these models. The refused call is set in the conversation, not left to the model, so its round trip is measured every time.
+
+- **One change of the tool list costs about seven times as much extra as a refused call** here. Without the change, that request would have read the cache like the refused-call row; the refused call is a whole extra request. A cache write costs 1.25 times the input price and a cache read 0.1 times, so the gap grows with the length of the session. On models without the next point, Claude Haiku 4.5 among them, an agent that keeps all tools and gets refused by the workflow is cheaper on cost alone.
+- **Anthropic has [a way to change tools without losing the cache](https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/change-tools-or-instructions)**, in beta on newer models: every tool is declared on the first request, the ones not offered yet with `defer_loading`, and a system message with `tool_addition` / `tool_removal` blocks changes what the model may use from that point on. The tools array stays the same, so the request after the change still reads the whole cache. Workflow Gate does this on the models that support it (see [How it works](#how-it-works)); Claude Haiku 4.5 does not.
+- **On models with preserved thinking it is not optional.** Claude Haiku 5.5 binds its thinking to the tool list it was created with. When the agent shipped an order and the next request of the same run sent a changed `tools[]` with that thinking, the API answered with a 400: the order was shipped, and the agent failed. Sending the change as a message fixed it. The probe leaves the thinking out of its `tools[]` row for this reason.
 
 ## What the PHP MCP SDK and Symfony AI made possible
 
@@ -134,6 +155,8 @@ Five tries per row and one model are a small sample, and the counts of the all-t
 - MCP clients on protocol versions before 2026-07-28 get no change notification from the SDK. They see the right tools when they list again. Tested with Claude Code 2.1.327 (gets notifications) and MCP Inspector 0.15 (lists again).
 - There is no user in a STDIO session, so guards that depend on the logged-in user are not shown.
 - The measurement is small. See above.
+- On models without tool changes in messages, Claude Haiku 4.5 among them, every change of the tool list invalidates the prompt cache. See [What a changing tool list costs](#what-a-changing-tool-list-costs).
+- Tool changes in messages are a beta of the Anthropic API (`inline-tools-2026-09-15`), and only for the in-app agent on Anthropic. The list of models that get them is in `ToolChangesModelClient`.
 
 Notes for the maintainers of both projects, found while building this, are in [docs/upstream-feedback.md](docs/upstream-feedback.md).
 
@@ -151,9 +174,10 @@ Useful commands:
 | `php bin/console app:pay 1001` | The payment provider reports a payment. |
 | `php bin/console app:reset` | Puts the demo orders back. |
 | `php bin/console app:measure --runs=5` | Runs the comparison. |
+| `php bin/console app:cache-probe --model=claude-haiku-5-5` | Measures the prompt cache after a state change (calls the API directly, a few cents). |
 | `php bin/console debug:mcp` | Shows the tools that exist in every state. |
 
-The model is set with `AGENT_MODEL` in `.env`. Another provider needs its Symfony AI platform package and the `ai.platform` entry in `config/packages/ai.yaml`.
+The model is set with `AGENT_MODEL` in `.env`. The in-app agent uses an Anthropic platform built in `config/services.yaml`, for the tool changes described above. Another provider needs its Symfony AI platform package, the `ai.platform` entry in `config/packages/ai.yaml`, and that platform for `App\Agent\OrderDesk` in `config/services.yaml` with `$toolChangesInMessages: false`.
 
 ## License
 
